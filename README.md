@@ -1,14 +1,15 @@
 # Suivi de l'ISS
 
-Version Rust de `iss.html` : la Station spatiale internationale en direct sur un
-globe 3D, dans une fenêtre au look Ubuntu « Human » de 2008.
+Version Rust de `iss.html` : la Station spatiale internationale, la station chinoise
+Tiangong et le télescope Hubble en direct sur un globe 3D, dans une fenêtre au look
+Ubuntu « Human » de 2008.
 
 ## Installer
 
 Télécharger le fichier `.deb` de la dernière version sur
 https://github.com/jbandrivet/iss-tracker/releases/latest, puis :
 
-    sudo apt install ./iss-tracker_1.1.0_amd64.deb
+    sudo apt install ./iss-tracker_1.2.0_amd64.deb
 
 L'appli se trouve ensuite dans le menu, sous « Suivi de l'ISS ».
 
@@ -25,20 +26,26 @@ de passe à la personne assise devant l'ordinateur.
 
 ## Ce qu'elle fait
 
-- À chaque démarrage, elle télécharge les éléments d'orbite (TLE) de l'ISS depuis
-  wheretheiss.at, ou CelesTrak si le premier ne répond pas, puis toutes les 6 heures.
-- Sans réseau, elle reprend la dernière copie enregistrée et calcule la position elle-même.
-- Elle affiche la position en direct, l'orbite à venir, le cercle de visibilité,
-  le jour et la nuit, et le prochain passage au-dessus de chez vous.
+- On choisit le satellite suivi : ISS, Tiangong ou Hubble (menu « Satellite » ou les
+  trois boutons à gauche). Le choix est gardé pour le lancement suivant.
+- À chaque démarrage, puis toutes les 6 heures, elle télécharge les éléments d'orbite
+  (TLE) des trois satellites : wheretheiss.at (ISS seulement), puis CelesTrak, puis
+  tle.ivanstanojevic.me si les premiers ne répondent pas.
+- La position est calculée sur l'ordinateur à partir des TLE. Pour l'ISS seulement,
+  wheretheiss.at donne aussi la position en direct.
+- Sans réseau, elle reprend la dernière copie enregistrée.
+- Elle affiche la position, l'orbite à venir, le cercle de visibilité, le jour et la
+  nuit, et le prochain passage au-dessus de chez vous. Hubble ne passe qu'au ras de
+  l'horizon sud depuis la France (2° à Lyon), et jamais au nord de 51° de latitude.
 - Au premier lancement, le lieu est estimé d'après la connexion Internet (ipwho.is,
   précision : la ville). Le bouton « Ma position » permet de le changer.
 
-Réglages : `~/.config/iss-tracker/`. Copie des TLE : `~/.cache/iss-tracker/`.
+Réglages : `~/.config/iss-tracker/`. Copie des TLE : `~/.cache/iss-tracker/` (un fichier par satellite).
 
 ## Reconstruire le paquet et publier
 
     ./packaging/make-deb.sh
-    gh release create v1.1.0 iss-tracker_1.1.0_amd64.deb
+    gh release create v1.1.0 iss-tracker_1.2.0_amd64.deb
 
 Le numéro de version se change dans `Cargo.toml`. Le nom du fichier doit rester
 `iss-tracker_<version>_amd64.deb` et le tag `v<version>`, sinon la mise à jour

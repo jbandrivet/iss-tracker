@@ -1,4 +1,4 @@
-//! Formes 3D construites par programme : globe, station spatiale et petit personnage.
+//! Formes 3D construites par programme : globe, satellites et petit personnage.
 
 use glam::{Quat, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -157,6 +157,78 @@ pub fn station_panneaux() -> Maillage {
             m.boite(centre, Vec3::new(17.2, 0.2, 0.2), METAL);
         }
         m.boite(Vec3::new(0.0, y, 0.0), Vec3::new(3.0, 0.3, 0.3), METAL);
+    }
+    m
+}
+
+const PANNEAU_BLEU: [f32; 3] = [0.14, 0.15, 0.36];
+const ARGENT: [f32; 3] = [0.80, 0.80, 0.82];
+const SOMBRE: [f32; 3] = [0.05, 0.05, 0.06];
+
+/// Corps de Tiangong, en mètres : Tianhe dans le sens de la marche (X),
+/// Wentian et Mengtian en travers (Y), Shenzhou amarré à l'avant.
+pub fn tiangong_corps() -> Maillage {
+    let mut m = Maillage::default();
+    let x = |v: f32| Vec3::new(v, 0.0, 0.0);
+    let y = |v: f32| Vec3::new(0.0, v, 0.0);
+    // Nœud d'amarrage et Tianhe
+    m.sphere(Vec3::ZERO, 1.4, BLANC);
+    m.cylindre(x(-1.2), x(-5.5), 1.4, 1.4, BLANC);
+    m.cylindre(x(-5.5), x(-16.0), 2.1, 2.1, BLANC);
+    m.cylindre(x(-16.0), x(-17.5), 2.1, 1.3, METAL);
+    // Petits panneaux de Tianhe
+    for signe in [-1.0f32, 1.0] {
+        m.boite(Vec3::new(-12.0, signe * 8.0, 0.0), Vec3::new(1.4, 5.8, 0.05), PANNEAU_BLEU);
+    }
+    // Shenzhou
+    m.cylindre(x(1.2), x(3.0), 1.1, 1.3, BLANC);
+    m.cylindre(x(3.0), x(8.5), 1.3, 1.3, METAL);
+    // Wentian et Mengtian, avec le mât des grands panneaux au bout
+    for signe in [-1.0f32, 1.0] {
+        m.cylindre(y(signe * 1.2), y(signe * 18.5), 2.1, 2.1, BLANC);
+        m.boite(y(signe * 19.3), Vec3::new(1.5, 0.8, 0.8), METAL);
+    }
+    m
+}
+
+/// Les quatre grandes ailes de Wentian et Mengtian, sur l'axe Y.
+pub fn tiangong_panneaux() -> Maillage {
+    let mut m = Maillage::default();
+    for y in [-19.3f32, 19.3] {
+        for signe in [-1.0f32, 1.0] {
+            let centre = Vec3::new(signe * 14.5, y, 0.0);
+            m.boite(centre, Vec3::new(12.0, 2.0, 0.08), OR);
+            m.boite(centre, Vec3::new(12.2, 0.15, 0.15), METAL);
+        }
+    }
+    m
+}
+
+/// Corps de Hubble, en mètres : le tube dans le sens de la marche (X), ouverture à l'avant.
+pub fn hubble_corps() -> Maillage {
+    let mut m = Maillage::default();
+    let x = |v: f32| Vec3::new(v, 0.0, 0.0);
+    m.cylindre(x(-6.6), x(-0.6), 2.15, 2.15, ARGENT);
+    m.cylindre(x(-0.6), x(6.6), 1.55, 1.55, ARGENT);
+    m.cylindre(x(6.6), x(6.65), 1.4, 1.4, SOMBRE);
+    // Porte de l'ouverture, entrouverte
+    m.boite(Vec3::new(7.4, 0.0, 1.9), Vec3::new(1.0, 1.5, 0.05), METAL);
+    // Antennes de part et d'autre
+    for signe in [-1.0f32, 1.0] {
+        let pied = Vec3::new(1.0, 0.0, signe * 1.5);
+        let bout = Vec3::new(1.0, 0.0, signe * 4.3);
+        m.cylindre(pied, bout, 0.06, 0.06, METAL);
+        m.cylindre(bout, bout + Vec3::new(0.0, 0.0, signe * 0.25), 0.7, 0.2, BLANC);
+    }
+    m
+}
+
+/// Les deux panneaux de Hubble, sur l'axe Y.
+pub fn hubble_panneaux() -> Maillage {
+    let mut m = Maillage::default();
+    for signe in [-1.0f32, 1.0] {
+        m.boite(Vec3::new(0.0, signe * 3.8, 0.0), Vec3::new(0.08, 2.3, 0.08), METAL);
+        m.boite(Vec3::new(0.0, signe * 6.0, 0.0), Vec3::new(1.3, 3.6, 0.05), PANNEAU_BLEU);
     }
     m
 }

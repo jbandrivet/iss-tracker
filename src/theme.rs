@@ -155,6 +155,25 @@ pub fn bouton(ui: &mut Ui, texte: &str) -> Response {
     r
 }
 
+/// Bouton d'un groupe où un seul est choisi : enfoncé et en gras quand il est choisi.
+pub fn bouton_choix(ui: &mut Ui, texte: &str, choisi: bool, largeur: f32) -> Response {
+    let police = if choisi { FontId::new(12.5, gras()) } else { FontId::proportional(12.5) };
+    let galee = ui.painter().layout_no_wrap(texte.to_owned(), police, TEXTE);
+    let (rect, r) = ui.allocate_exact_size(vec2(largeur, 25.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if choisi {
+            let (haut, bas) = (Color32::from_rgb(0xD0, 0xC8, 0xBE), Color32::from_rgb(0xE4, 0xDE, 0xD6));
+            degrade(ui, rect, &[(0.0, haut), (1.0, bas)], 3.0);
+            ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, ORANGE_FONCE), StrokeKind::Inside);
+        } else {
+            dessiner_bouton(ui, rect, &r);
+        }
+        let p = rect.center() - galee.size() / 2.0;
+        ui.painter().galley(p, galee, TEXTE);
+    }
+    r
+}
+
 /// Bouton de barre d'outils : icône au-dessus du texte, sans relief tant qu'on ne le survole pas.
 pub fn bouton_outil(ui: &mut Ui, icone: &egui::TextureHandle, texte: &str) -> Response {
     let police = FontId::proportional(11.0);

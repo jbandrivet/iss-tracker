@@ -181,6 +181,8 @@ pub struct Image3d {
 
 #[derive(Clone, Copy)]
 pub struct PoseIss {
+    /// Rang du satellite dans `SATELLITES` : choisit la maquette.
+    pub modele: usize,
     pub position: Vec3,
     pub corps: Mat4,
     pub panneaux: Mat4,
@@ -315,8 +317,8 @@ pub struct Scene {
     etoile: Programme,
     globe: Objet,
     ciel: Objet,
-    corps: Objet,
-    panneaux: Objet,
+    /// Corps et panneaux de chaque satellite, dans l'ordre de `SATELLITES`.
+    maquettes: Vec<(Objet, Objet)>,
     personnage: Objet,
     flux_vao: glow::VertexArray,
     flux_vbo: glow::Buffer,
@@ -394,8 +396,20 @@ impl Scene {
                 etoile: Programme::nouveau(gl, SOMMETS_ETOILE, PIXELS_ETOILE)?,
                 globe: envoyer_objet(gl, &sommets, &indices, &[3, 2])?,
                 ciel: envoyer_objet(gl, &ciel_aleatoire(), &[], &[3, 1])?,
-                corps: envoyer_maillage(gl, &maillage::station_corps())?,
-                panneaux: envoyer_maillage(gl, &maillage::station_panneaux())?,
+                maquettes: vec![
+                    (
+                        envoyer_maillage(gl, &maillage::station_corps())?,
+                        envoyer_maillage(gl, &maillage::station_panneaux())?,
+                    ),
+                    (
+                        envoyer_maillage(gl, &maillage::tiangong_corps())?,
+                        envoyer_maillage(gl, &maillage::tiangong_panneaux())?,
+                    ),
+                    (
+                        envoyer_maillage(gl, &maillage::hubble_corps())?,
+                        envoyer_maillage(gl, &maillage::hubble_panneaux())?,
+                    ),
+                ],
                 personnage: envoyer_maillage(gl, &maillage::personnage())?,
                 flux_vao,
                 flux_vbo,
@@ -527,8 +541,10 @@ impl Scene {
             self.objet.matrice(gl, "uVP", &img.vp);
             self.objet.vec3(gl, "uSoleil", img.soleil);
             self.objet.vec3(gl, "uOeil", img.oeil);
-            if let Some(iss) = &img.iss {
-                for (o, m) in [(&self.corps, &iss.corps), (&self.panneaux, &iss.panneaux)] {
+            if let Some(iss) = &img.iss
+                && let Some((corps, panneaux)) = self.maquettes.get(iss.modele)
+            {
+                for (o, m) in [(corps, &iss.corps), (panneaux, &iss.panneaux)] {
                     self.objet.matrice(gl, "uModele", m);
                     gl.bind_vertex_array(Some(o.vao));
                     gl.draw_elements(glow::TRIANGLES, o.nb, glow::UNSIGNED_INT, 0);
@@ -589,7 +605,7 @@ fn pousser(v: &mut Vec<f32>, p: Vec3, c: [f32; 4]) {
     v.extend_from_slice(&c);
 }
 
-/// Cercle au sol du rayon de visibilité de l'ISS.
+/// Cercle au sol du rayon de visibilité du satellite.
 fn cercle_sol(iss: &PoseIss) -> Vec<Vec3> {
     let haut = iss.position.normalize();
     let est = Vec3::Z.cross(haut).try_normalize().unwrap_or(Vec3::X);

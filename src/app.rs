@@ -1,10 +1,11 @@
 //! La fenêtre principale.
 
 use crate::camera::{Camera, Cible};
-use crate::orbite::{self, Passage, Position, R_TERRE, RAYON_SOL, Tle};
+use crate::orbite::{self, Passage, Position, R_TERRE, Tle, rayon_sol};
 use crate::reglages::{self, Reglages};
 use crate::rendu::{self, Image3d, PoseIss, Scene, Texture};
 use crate::reseau::{Direct, Message, Reseau};
+use crate::satellites::{self, SATELLITES, Satellite};
 use crate::theme::{self, BORD, FOND, FOND_SOMBRE, ORANGE_FONCE, ROUGE, TEXTE, TEXTE_DOUX, VERT};
 use chrono::{DateTime, Datelike, Local, TimeDelta, Timelike, Utc};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -18,8 +19,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Au-delà de cet âge, les TLE ne donnent plus une position fiable.
 const AGE_TLE_MAX: f64 = 7.0;
 const DIRECT_FRAIS: Duration = Duration::from_secs(5);
-const ORBITE_MINUTES: i64 = 92;
-const ECHELLE_ISS: f32 = 0.0007;
 const ECHELLE_PERSONNAGE: f32 = 0.2;
 
 #[derive(Clone, Copy)]
@@ -91,14 +90,17 @@ fn decoder_textures(ctx: egui::Context) -> Receiver<Texture> {
 pub struct App {
     reseau: Reseau,
     reglages: Reglages,
-    tle: Tle,
-    origine_tle: String,
+    /// Rang du satellite suivi dans `SATELLITES`.
+    choix: usize,
+    /// TLE de chaque satellite et leur provenance, dans l'ordre de `SATELLITES`.
+    tles: Vec<Tle>,
+    origines: Vec<String>,
     direct: Option<(Direct, Instant)>,
     passage: Option<Passage>,
     passage_cherche: bool,
     recherche_en_cours: bool,
-    /// Vrai une fois la réponse du premier téléchargement des TLE reçue.
-    tle_demarrage_recu: bool,
+    /// Pour chaque satellite : vrai une fois la réponse du premier téléchargement reçue.
+    tle_recus: Vec<bool>,
     journal: Vec<Ligne>,
     camera: Camera,
     scene: Option<Arc<Mutex<Scene>>>,
@@ -191,21 +193,27 @@ impl App {
 
         let reglages = Reglages::charger();
         // Avant le premier téléchargement, on part de la dernière copie enregistrée.
-        let local = reglages::tle_local().and_then(|t| Tle::lire(&t));
-        let (tle, origine_tle) = match local {
-            Some(t) => (t, "copie locale".to_owned()),
-            None => (Tle::lire(orbite::TLE_SECOURS).expect("TLE de secours valide"), "copie de secours".to_owned()),
-        };
+        let (tles, origines) = SATELLITES
+            .iter()
+            .map(|s| match reglages::tle_local(s.cle).and_then(|t| Tle::lire(&t, s.norad, s.nom)) {
+                Some(t) => (t, "copie locale".to_owned()),
+                None => (
+                    Tle::lire(s.tle_secours, s.norad, s.nom).expect("TLE de secours valide"),
+                    "copie de secours".to_owned(),
+                ),
+            })
+            .unzip();
 
         let mut app = App {
             reseau: Reseau::demarrer(ctx.clone()),
-            tle,
-            origine_tle,
+            choix: satellites::rang(&reglages.satellite),
+            tles,
+            origines,
             direct: None,
             passage: None,
             passage_cherche: false,
             recherche_en_cours: false,
-            tle_demarrage_recu: false,
+            tle_recus: vec![false; SATELLITES.len()],
             journal: Vec::new(),
             camera: Camera::nouvelle(),
             scene: None,
@@ -223,7 +231,7 @@ impl App {
             essai: crate::essai::Essai::depuis_environnement(),
             reglages,
         };
-        app.noter("Démarrage : chargement des éléments d'orbite (TLE) de l'ISS…", Genre::Info);
+        app.noter("Démarrage : chargement des éléments d'orbite (TLE)…", Genre::Info);
 
         match cc.gl.as_ref().map(|gl| Scene::nouvelle(gl)) {
             Some(Ok(scene)) => app.scene = Some(Arc::new(Mutex::new(scene))),
@@ -237,6 +245,27 @@ impl App {
         app.reseau.chercher_maj();
         app.aller_vers_moi();
         app
+    }
+
+    fn sat(&self) -> &'static Satellite {
+        &SATELLITES[self.choix]
+    }
+
+    fn tle(&self) -> &Tle {
+        &self.tles[self.choix]
+    }
+
+    fn choisir(&mut self, rang: usize) {
+        if rang == self.choix {
+            return;
+        }
+        self.choix = rang;
+        self.reglages.satellite = self.sat().cle.to_owned();
+        self.reglages.enregistrer();
+        self.passage = None;
+        self.passage_cherche = false;
+        self.noter(&format!("Satellite suivi : {}.", self.sat().titre), Genre::Info);
+        self.aller_vers_iss();
     }
 
     fn noter(&mut self, texte: &str, genre: Genre) {
@@ -279,13 +308,14 @@ impl App {
         while let Ok(message) = self.reseau.reception.try_recv() {
             match message {
                 Message::Direct(d) => self.direct = Some((d, Instant::now())),
-                Message::Tle { texte, source } => self.recevoir_tle(&texte, source),
-                Message::TleEchec(e) => {
-                    self.tle_demarrage_recu = true;
-                    let age = nombre(self.tle.age_jours(Utc::now()), 1);
-                    self.noter(&format!("TLE non téléchargés ({e})."), Genre::Erreur);
+                Message::Tle { rang, texte, source } => self.recevoir_tle(rang, &texte, source),
+                Message::TleEchec { rang, erreur } => {
+                    self.tle_recus[rang] = true;
+                    let nom = SATELLITES[rang].designation;
+                    let age = nombre(self.tles[rang].age_jours(Utc::now()), 1);
+                    self.noter(&format!("TLE de {nom} non téléchargés ({erreur})."), Genre::Erreur);
                     self.noter(
-                        &format!("Calcul avec la {} (âge : {age} jours).", self.origine_tle),
+                        &format!("Calcul de la position de {nom} avec la {} (âge : {age} jours).", self.origines[rang]),
                         Genre::Alerte,
                     );
                 }
@@ -309,7 +339,7 @@ impl App {
                         Genre::Alerte,
                     );
                 }
-                Message::Passage(p) => self.recevoir_passage(p),
+                Message::Passage { rang, passage } => self.recevoir_passage(rang, passage),
                 Message::MajInstallee(v) => self.noter(
                     &format!("Version {v} installée : elle servira au prochain lancement."),
                     Genre::Reussite,
@@ -322,31 +352,42 @@ impl App {
         }
     }
 
-    fn recevoir_tle(&mut self, texte: &str, source: &str) {
-        self.tle_demarrage_recu = true;
-        let Some(tle) = Tle::lire(texte) else { return };
+    fn recevoir_tle(&mut self, rang: usize, texte: &str, source: &str) {
+        self.tle_recus[rang] = true;
+        let sat = &SATELLITES[rang];
+        let Some(tle) = Tle::lire(texte, sat.norad, sat.nom) else { return };
         self.noter(
-            &format!("TLE de l'ISS chargés depuis {source} (du {}).", date_courte(tle.epoque)),
+            &format!("TLE de {} chargés depuis {source} (du {}).", sat.designation, date_courte(tle.epoque)),
             Genre::Reussite,
         );
-        reglages::garder_tle(&tle.texte);
-        self.tle = tle;
-        self.origine_tle = source.to_owned();
-        self.passage_cherche = false;
+        reglages::garder_tle(sat.cle, &tle.texte);
+        self.tles[rang] = tle;
+        self.origines[rang] = source.to_owned();
+        if rang == self.choix {
+            self.passage_cherche = false;
+        }
     }
 
-    fn recevoir_passage(&mut self, p: Option<Passage>) {
+    fn recevoir_passage(&mut self, rang: usize, p: Option<Passage>) {
         self.recherche_en_cours = false;
+        // Réponse pour un satellite qu'on ne suit plus : la recherche repartira pour le bon.
+        if rang != self.choix {
+            return;
+        }
+        let de = self.sat().designation;
         match &p {
             Some(p) => {
                 let texte = format!(
-                    "Prochain passage : {} (hauteur maximale {}°).",
+                    "Prochain passage de {de} : {} (hauteur maximale {}°).",
                     date_courte(p.debut),
                     nombre(p.hauteur_max, 0)
                 );
                 self.noter(&texte, Genre::Reussite);
             }
-            None => self.noter("Aucun passage trouvé sur les 10 prochains jours.", Genre::Alerte),
+            None => self.noter(
+                &format!("Aucun passage de {de} au-dessus de l'horizon sur les 10 prochains jours."),
+                Genre::Alerte,
+            ),
         }
         self.passage = p;
     }
@@ -357,22 +398,26 @@ impl App {
             self.passage_cherche = false;
         }
         // On attend la réponse du téléchargement pour ne pas calculer sur de vieux TLE.
-        if !self.passage_cherche && !self.recherche_en_cours && self.tle_demarrage_recu {
+        if !self.passage_cherche && !self.recherche_en_cours && self.tle_recus[self.choix] {
             self.passage_cherche = true;
             self.recherche_en_cours = true;
-            self.noter("Recherche du prochain passage sur 10 jours…", Genre::Info);
-            self.reseau.chercher_passage(self.tle.texte.clone(), self.reglages.lat, self.reglages.lon);
+            self.noter(&format!("Recherche du prochain passage de {} sur 10 jours…", self.sat().designation), Genre::Info);
+            self.reseau.chercher_passage(self.choix, self.tle().texte.clone(), self.reglages.lat, self.reglages.lon);
         }
     }
 
+    /// Position en direct venue d'Internet : elle n'existe que pour l'ISS.
     fn direct_frais(&self) -> Option<Direct> {
+        if self.sat().norad != satellites::ISS.norad {
+            return None;
+        }
         self.direct.filter(|(_, t)| t.elapsed() < DIRECT_FRAIS).map(|(d, _)| d)
     }
 
     /// Position utilisée pour la scène : calcul local si les TLE sont récents, sinon flux direct.
     fn position_iss(&self, t: DateTime<Utc>) -> Option<Position> {
-        let calcul = self.tle.position(t);
-        if self.tle.age_jours(t) <= AGE_TLE_MAX {
+        let calcul = self.tle().position(t);
+        if self.tle().age_jours(t) <= AGE_TLE_MAX {
             return calcul;
         }
         match self.direct_frais() {
@@ -388,14 +433,14 @@ impl App {
     fn pose_iss(&self, p: &Position, t: DateTime<Utc>, soleil: Vec3) -> PoseIss {
         let position = sur_globe(p.lat, p.lon, p.alt);
         let haut = position.normalize();
-        let suivante = self.tle.position(t + TimeDelta::seconds(5));
+        let suivante = self.tle().position(t + TimeDelta::seconds(5));
         let marche = suivante
             .map(|s| sur_globe(s.lat, s.lon, s.alt) - position)
             .and_then(|d| (d - haut * d.dot(haut)).try_normalize())
             .or_else(|| Vec3::Z.cross(haut).try_normalize())
             .unwrap_or(Vec3::X);
         let cote = haut.cross(marche);
-        let s = ECHELLE_ISS;
+        let s = self.sat().echelle;
         let corps = Mat4::from_cols(
             (marche * s).extend(0.0),
             (cote * s).extend(0.0),
@@ -405,10 +450,11 @@ impl App {
         // Les panneaux pivotent autour de la poutre pour regarder le Soleil.
         let angle = soleil.dot(marche).atan2(soleil.dot(haut));
         PoseIss {
+            modele: self.choix,
             position,
             corps,
             panneaux: corps * Mat4::from_rotation_y(angle),
-            angle_sol: (RAYON_SOL / R_TERRE) as f32,
+            angle_sol: (rayon_sol(p.alt) / R_TERRE) as f32,
         }
     }
 
@@ -421,9 +467,11 @@ impl App {
         Mat4::from_cols((est * s).extend(0.0), (nord * s).extend(0.0), (haut * s).extend(0.0), (p * 1.001).extend(1.0))
     }
 
+    /// Un tour complet, un point toutes les 30 secondes.
     fn orbite_a_venir(&self, t: DateTime<Utc>) -> Vec<Vec3> {
-        (0..=ORBITE_MINUTES * 2)
-            .filter_map(|i| self.tle.position(t + TimeDelta::seconds(i * 30)))
+        let points = (self.tle().periode_minutes() * 2.0).round() as i64;
+        (0..=points)
+            .filter_map(|i| self.tle().position(t + TimeDelta::seconds(i * 30)))
             .map(|p| sur_globe(p.lat, p.lon, p.alt))
             .collect()
     }
@@ -462,7 +510,7 @@ impl App {
                 }
             });
             ui.menu_button("Affichage", |ui| {
-                if theme::entree_menu(ui, "Centrer sur l'ISS", None).clicked() {
+                if theme::entree_menu(ui, &format!("Centrer sur {}", self.sat().designation), None).clicked() {
                     self.aller_vers_iss();
                     ui.close();
                 }
@@ -495,6 +543,14 @@ impl App {
                     ui.close();
                 }
             });
+            ui.menu_button("Satellite", |ui| {
+                for (rang, s) in SATELLITES.iter().enumerate() {
+                    if theme::entree_menu(ui, s.titre, Some(rang == self.choix)).clicked() {
+                        self.choisir(rang);
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button("Aide", |ui| {
                 if theme::entree_menu(ui, "À propos", None).clicked() {
                     self.dialogue = Dialogue::APropos;
@@ -507,9 +563,10 @@ impl App {
     fn afficher_outils(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if theme::bouton_outil(ui, &self.icones.iss, "Centrer sur l'ISS").clicked() {
+            let de = self.sat().designation;
+            if theme::bouton_outil(ui, &self.icones.iss, &format!("Centrer sur {de}")).clicked() {
                 self.aller_vers_iss();
-                self.noter("Vue centrée sur l'ISS.", Genre::Info);
+                self.noter(&format!("Vue centrée sur {de}."), Genre::Info);
             }
             if theme::bouton_outil(ui, &self.icones.moi, "Centrer sur moi").clicked() {
                 self.aller_vers_moi();
@@ -535,7 +592,19 @@ impl App {
 
     fn afficher_donnees(&mut self, ui: &mut Ui, p: Option<Position>, soleil: [f64; 3], maintenant: DateTime<Utc>) {
         let direct = self.direct_frais();
-        theme::cadre(ui, "Station spatiale internationale", |ui| {
+        theme::cadre(ui, "Satellite suivi", |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let largeur = (ui.available_width() - 8.0) / 3.0;
+                for (rang, s) in SATELLITES.iter().enumerate() {
+                    if theme::bouton_choix(ui, s.nom, rang == self.choix, largeur).clicked() {
+                        self.choisir(rang);
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        theme::cadre(ui, self.sat().titre, |ui| {
             let (lat, lon, alt, vitesse) = match (direct, p) {
                 (Some(d), _) => (d.lat, d.lon, d.alt, d.vitesse_kmh),
                 (None, Some(p)) => (p.lat, p.lon, p.alt, p.vitesse_kmh),
@@ -553,7 +622,7 @@ impl App {
                     None => "-",
                 };
                 ligne(ui, "Éclairage :", lumiere.to_owned(), TEXTE);
-                ligne(ui, "Rayon au sol :", format!("≈ {} km", entier_espace(RAYON_SOL)), ORANGE_FONCE);
+                ligne(ui, "Rayon au sol :", format!("≈ {} km", entier_espace(rayon_sol(alt))), ORANGE_FONCE);
             });
         });
         ui.add_space(8.0);
@@ -578,6 +647,9 @@ impl App {
                     ligne(ui, "Durée :", format!("{} min {:02} s", duree / 60, duree % 60), TEXTE);
                     ligne(ui, "Hauteur maximale :", format!("{}°", nombre(p.hauteur_max, 0)), TEXTE);
                 });
+                if p.hauteur_max < 10.0 {
+                    ui.label(RichText::new("Très bas sur l'horizon : difficile à voir.").color(TEXTE_DOUX));
+                }
                 ui.add_space(4.0);
                 let attente = p.debut - maintenant;
                 let texte = if attente <= TimeDelta::zero() {
@@ -589,7 +661,7 @@ impl App {
                     ui.label(RichText::new(texte).family(theme::gras()).size(13.0).color(ORANGE_FONCE));
                 });
             }
-            None if self.recherche_en_cours || !self.tle_demarrage_recu => {
+            None if self.recherche_en_cours || !self.passage_cherche || !self.tle_recus[self.choix] => {
                 ui.label("Calcul en cours…");
             }
             None => {
@@ -629,13 +701,14 @@ impl App {
         let source = if self.direct_frais().is_some() {
             "Données en direct : wheretheiss.at"
         } else {
-            "Sans connexion : position calculée sur cet ordinateur"
+            "Position calculée sur cet ordinateur"
         };
-        let age = self.tle.age_jours(maintenant);
+        let age = self.tle().age_jours(maintenant);
         let tle = format!(
-            "TLE : {} du {} ({} j)",
-            self.origine_tle,
-            date_courte(self.tle.epoque),
+            "TLE de {} : {} du {} ({} j)",
+            self.sat().designation,
+            self.origines[self.choix],
+            date_courte(self.tle().epoque),
             nombre(age, 1)
         );
         ui.horizontal_centered(|ui| {
@@ -698,7 +771,7 @@ impl App {
 
         if self.reglages.etiquettes {
             if let Some(iss) = &image.iss {
-                etiquette(ui, rect, &image, iss.position, "ISS");
+                etiquette(ui, rect, &image, iss.position, self.sat().nom);
             }
             if image.observateur.is_some() {
                 let p = sur_globe(self.reglages.lat, self.reglages.lon, 0.0) * 1.05;
@@ -764,13 +837,14 @@ impl App {
                             ui.image((self.icones.appli64.id(), vec2(72.0, 72.0)));
                             ui.heading(format!("Suivi de l'ISS {VERSION}"));
                             ui.add_space(4.0);
-                            ui.label("Position en direct de la Station spatiale internationale");
+                            ui.label("Position en direct de l'ISS, de Tiangong et de Hubble");
                             ui.label("et prochains passages au-dessus de chez vous.");
                             ui.add_space(8.0);
                             ui.label(RichText::new("Jean-Baptiste Andrivet, 2026").color(TEXTE_DOUX));
                             let credits = "Images de la Terre : NASA · Icônes : Tango · Police : DejaVu";
                             ui.label(RichText::new(credits).small().color(TEXTE_DOUX));
-                            ui.label(RichText::new("Données : wheretheiss.at et CelesTrak").small().color(TEXTE_DOUX));
+                            let donnees = "Données : wheretheiss.at, CelesTrak, tle.ivanstanojevic.me";
+                            ui.label(RichText::new(donnees).small().color(TEXTE_DOUX));
                             ui.add_space(10.0);
                             if theme::bouton(ui, "Fermer").clicked() {
                                 fermer = true;

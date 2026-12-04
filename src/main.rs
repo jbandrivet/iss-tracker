@@ -9,6 +9,7 @@ mod orbite;
 mod reglages;
 mod rendu;
 mod reseau;
+mod satellites;
 mod theme;
 
 use eframe::egui;

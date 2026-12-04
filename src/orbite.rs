@@ -1,22 +1,20 @@
-//! Calcul de la position de l'ISS, de ses passages et de la position du Soleil.
+//! Calcul de la position d'un satellite, de ses passages et de la position du Soleil.
 //! Tout se fait ici sans réseau, à partir des éléments d'orbite (TLE).
 
 use chrono::{DateTime, TimeDelta, Utc};
 
 /// Rayon moyen de la Terre (km), celui de la scène 3D.
 pub const R_TERRE: f64 = 6371.0;
-/// Rayon au sol dans lequel l'ISS passe au-dessus de l'horizon (km).
-pub const RAYON_SOL: f64 = 2250.0;
 
 const A_WGS84: f64 = 6378.137;
 const F_WGS84: f64 = 1.0 / 298.257223563;
 
-/// TLE de secours (6 novembre 2026), utilisé seulement sans réseau ni copie locale.
-pub const TLE_SECOURS: &str = "ISS (ZARYA)
-1 25544U 98067A   26309.85320381  .00006629  00000+0  12749-3 0  9998
-2 25544  51.6327 319.0560 0007195 352.5747   7.5134 15.49194530593711";
+/// Rayon au sol dans lequel un satellite à cette altitude (km) est au-dessus de l'horizon.
+pub fn rayon_sol(altitude: f64) -> f64 {
+    R_TERRE * (R_TERRE / (R_TERRE + altitude.max(0.0))).acos()
+}
 
-/// Une position de l'ISS.
+/// Une position du satellite.
 #[derive(Clone, Copy, Debug)]
 pub struct Position {
     /// Degrés, positifs vers le nord.
@@ -39,15 +37,20 @@ pub struct Tle {
 }
 
 impl Tle {
-    /// Lit un TLE dans un texte de deux ou trois lignes.
-    pub fn lire(texte: &str) -> Option<Tle> {
+    /// Lit le TLE du satellite n° `norad` dans un texte de deux ou trois lignes.
+    pub fn lire(texte: &str, norad: u32, nom: &str) -> Option<Tle> {
         let lignes: Vec<&str> = texte.lines().map(str::trim).collect();
-        let l1 = lignes.iter().find(|l| l.starts_with("1 25544"))?;
-        let l2 = lignes.iter().find(|l| l.starts_with("2 25544"))?;
+        let l1 = lignes.iter().find(|l| l.starts_with(&format!("1 {norad:05}")))?;
+        let l2 = lignes.iter().find(|l| l.starts_with(&format!("2 {norad:05}")))?;
         let elements = sgp4::Elements::from_tle(None, l1.as_bytes(), l2.as_bytes()).ok()?;
         let constantes = sgp4::Constants::from_elements(&elements).ok()?;
         let epoque = elements.datetime.and_utc();
-        Some(Tle { texte: format!("ISS (ZARYA)\n{l1}\n{l2}\n"), epoque, elements, constantes })
+        Some(Tle { texte: format!("{nom}\n{l1}\n{l2}\n"), epoque, elements, constantes })
+    }
+
+    /// Durée d'un tour de la Terre, en minutes.
+    pub fn periode_minutes(&self) -> f64 {
+        1440.0 / self.elements.mean_motion
     }
 
     /// Âge des éléments en jours.
@@ -55,7 +58,7 @@ impl Tle {
         (t - self.epoque).num_seconds() as f64 / 86400.0
     }
 
-    /// Position de l'ISS à l'instant `t`.
+    /// Position du satellite à l'instant `t`.
     pub fn position(&self, t: DateTime<Utc>) -> Option<Position> {
         let minutes = self.elements.datetime_to_minutes_since_epoch(&t.naive_utc()).ok()?;
         let p = self.constantes.propagate(minutes).ok()?;
@@ -66,7 +69,7 @@ impl Tle {
         Some(Position { lat, lon, alt, vitesse_kmh, ecef })
     }
 
-    /// Prochain passage à moins de `RAYON_SOL` de l'observateur, cherché sur 10 jours.
+    /// Prochain passage au-dessus de l'horizon de l'observateur, cherché sur 10 jours.
     pub fn prochain_passage(&self, lat: f64, lon: f64, debut: DateTime<Utc>) -> Option<Passage> {
         const PAS_S: i64 = 5;
         const PAS_MAX: i64 = 10 * 86400 / PAS_S;
@@ -74,18 +77,12 @@ impl Tle {
         for i in 0..PAS_MAX {
             let t = debut + TimeDelta::seconds(i * PAS_S);
             let Some(p) = self.position(t) else { continue };
-            let proche = distance_sol(lat, lon, p.lat, p.lon) < RAYON_SOL;
-            match (&mut trouve, proche) {
-                (None, true) => {
-                    trouve = Some(Passage {
-                        debut: t,
-                        fin: t,
-                        hauteur_max: hauteur(lat, lon, p.ecef),
-                    })
-                }
+            let h = hauteur(lat, lon, p.ecef);
+            match (&mut trouve, h > 0.0) {
+                (None, true) => trouve = Some(Passage { debut: t, fin: t, hauteur_max: h }),
                 (Some(passage), true) => {
                     passage.fin = t;
-                    passage.hauteur_max = passage.hauteur_max.max(hauteur(lat, lon, p.ecef));
+                    passage.hauteur_max = passage.hauteur_max.max(h);
                 }
                 (Some(_), false) => break,
                 (None, false) => {}
@@ -95,7 +92,7 @@ impl Tle {
     }
 }
 
-/// Un passage de l'ISS au-dessus de l'observateur.
+/// Un passage du satellite au-dessus de l'observateur.
 #[derive(Clone, Copy, Debug)]
 pub struct Passage {
     pub debut: DateTime<Utc>,
@@ -137,6 +134,7 @@ fn geodesique(r: [f64; 3]) -> (f64, f64, f64) {
 }
 
 /// Distance au sol entre deux points (km).
+#[cfg(test)]
 pub fn distance_sol(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
     let dp = p2 - p1;
@@ -178,7 +176,12 @@ pub fn au_soleil(ecef: [f64; 3], soleil: [f64; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::satellites::{HUBBLE, ISS, SATELLITES, TIANGONG};
     use chrono::TimeZone;
+
+    fn secours(s: &crate::satellites::Satellite) -> Tle {
+        Tle::lire(s.tle_secours, s.norad, s.nom).unwrap()
+    }
 
     fn instant_mesure() -> DateTime<Utc> {
         Utc.timestamp_opt(1_793_978_848, 0).unwrap()
@@ -187,7 +190,7 @@ mod tests {
     /// Valeurs renvoyées par api.wheretheiss.at pour ce TLE à cet instant.
     #[test]
     fn position_conforme_a_la_mesure() {
-        let tle = Tle::lire(TLE_SECOURS).unwrap();
+        let tle = secours(&ISS);
         let p = tle.position(instant_mesure()).unwrap();
         assert!((p.lat - 51.6239).abs() < 0.1, "lat {}", p.lat);
         assert!((p.lon - 133.6299).abs() < 0.3, "lon {}", p.lon);
@@ -212,16 +215,16 @@ mod tests {
 
     #[test]
     fn passage_coherent() {
-        let tle = Tle::lire(TLE_SECOURS).unwrap();
+        let tle = secours(&ISS);
         let t = instant_mesure();
         let p = tle.prochain_passage(48.85, 2.35, t).expect("un passage en 10 jours");
         assert!(p.fin > p.debut);
         assert!((p.fin - p.debut).num_minutes() <= 12);
-        assert!(p.hauteur_max > -1.0 && p.hauteur_max <= 90.0, "{}", p.hauteur_max);
-        // Au milieu du passage, l'ISS est bien dans le rayon demandé.
+        assert!(p.hauteur_max > 0.0 && p.hauteur_max <= 90.0, "{}", p.hauteur_max);
+        // Au milieu du passage, l'ISS est bien dans le rayon de visibilité.
         let milieu = p.debut + (p.fin - p.debut) / 2;
         let m = tle.position(milieu).unwrap();
-        assert!(distance_sol(48.85, 2.35, m.lat, m.lon) < RAYON_SOL);
+        assert!(distance_sol(48.85, 2.35, m.lat, m.lon) < rayon_sol(m.alt));
     }
 
     #[test]
@@ -234,6 +237,44 @@ mod tests {
 
     #[test]
     fn tle_invalide_refuse() {
-        assert!(Tle::lire("{\"name\":\"iss\"}").is_none());
+        assert!(Tle::lire("{\"name\":\"iss\"}", 25544, "ISS").is_none());
+        // Le TLE d'un autre satellite n'est pas pris pour celui de l'ISS.
+        assert!(Tle::lire(TIANGONG.tle_secours, 25544, "ISS").is_none());
+    }
+
+    #[test]
+    fn rayon_sol_selon_altitude() {
+        assert!((rayon_sol(420.0) - 2254.0).abs() < 10.0);
+        assert!(rayon_sol(530.0) > rayon_sol(380.0));
+        assert_eq!(rayon_sol(0.0), 0.0);
+    }
+
+    /// Altitude, inclinaison (latitude la plus haute sur un tour) et période de chaque satellite.
+    #[test]
+    fn orbites_des_trois_satellites() {
+        for (s, alt, incl, periode) in [(&ISS, 420.0, 51.6, 92.9), (&TIANGONG, 385.0, 41.5, 92.3), (&HUBBLE, 500.0, 28.5, 94.0)]
+        {
+            let tle = secours(s);
+            let t0 = tle.epoque;
+            let mut lat_max: f64 = 0.0;
+            for i in 0..200 {
+                let p = tle.position(t0 + TimeDelta::seconds(i * 30)).unwrap();
+                assert!((p.alt - alt).abs() < 40.0, "{} : altitude {}", s.nom, p.alt);
+                lat_max = lat_max.max(p.lat.abs());
+            }
+            assert!((lat_max - incl).abs() < 0.6, "{} : latitude max {lat_max}", s.nom);
+            assert!((tle.periode_minutes() - periode).abs() < 1.5, "{} : période {}", s.nom, tle.periode_minutes());
+        }
+        assert_eq!(SATELLITES.len(), 3);
+    }
+
+    /// Hubble ne monte jamais haut depuis la France : 28,5° d'inclinaison seulement.
+    #[test]
+    fn hubble_bas_sur_l_horizon_en_france() {
+        let tle = secours(&HUBBLE);
+        let t = tle.epoque;
+        let p = tle.prochain_passage(45.77, 4.88, t).expect("Lyon : bas sur l'horizon sud, mais visible");
+        assert!(p.hauteur_max > 0.0 && p.hauteur_max < 8.0, "{}", p.hauteur_max);
+        assert!(tle.prochain_passage(52.5, 13.4, t).is_none(), "Berlin : jamais au-dessus de l'horizon");
     }
 }

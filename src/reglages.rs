@@ -18,6 +18,8 @@ pub struct Reglages {
     pub orbite: bool,
     pub cone: bool,
     pub etiquettes: bool,
+    /// Clé du satellite suivi (voir `satellites`).
+    pub satellite: String,
 }
 
 impl Default for Reglages {
@@ -33,6 +35,7 @@ impl Default for Reglages {
             orbite: true,
             cone: true,
             etiquettes: true,
+            satellite: "iss".into(),
         }
     }
 }
@@ -48,8 +51,8 @@ fn fichier_reglages() -> Option<PathBuf> {
     Some(dossier("XDG_CONFIG_HOME", ".config")?.join("reglages.json"))
 }
 
-fn fichier_tle() -> Option<PathBuf> {
-    Some(dossier("XDG_CACHE_HOME", ".cache")?.join("iss.tle"))
+fn fichier_tle(cle: &str) -> Option<PathBuf> {
+    Some(dossier("XDG_CACHE_HOME", ".cache")?.join(format!("{cle}.tle")))
 }
 
 fn ecrire(chemin: Option<PathBuf>, contenu: &str) {
@@ -76,10 +79,10 @@ impl Reglages {
     }
 }
 
-pub fn tle_local() -> Option<String> {
-    fs::read_to_string(fichier_tle()?).ok()
+pub fn tle_local(cle: &str) -> Option<String> {
+    fs::read_to_string(fichier_tle(cle)?).ok()
 }
 
-pub fn garder_tle(texte: &str) {
-    ecrire(fichier_tle(), texte);
+pub fn garder_tle(cle: &str, texte: &str) {
+    ecrire(fichier_tle(cle), texte);
 }

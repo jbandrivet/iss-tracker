@@ -1,6 +1,7 @@
 //! Échanges avec Internet, chacun dans son propre fil pour ne jamais figer la fenêtre.
 
 use crate::orbite::{Passage, Tle};
+use crate::satellites::SATELLITES;
 use chrono::Utc;
 use serde::Deserialize;
 use std::path::Path;
@@ -9,10 +10,46 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-const SOURCES_TLE: [(&str, &str); 2] = [
-    ("wheretheiss.at", "https://api.wheretheiss.at/v1/satellites/25544/tles?format=text"),
-    ("CelesTrak", "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=tle"),
-];
+/// Sources des TLE, essayées dans l'ordre. wheretheiss.at ne connaît que l'ISS.
+#[derive(Clone, Copy, PartialEq)]
+enum SourceTle {
+    WhereTheIss,
+    CelesTrak,
+    Ivanstanojevic,
+}
+
+impl SourceTle {
+    fn nom(self) -> &'static str {
+        match self {
+            SourceTle::WhereTheIss => "wheretheiss.at",
+            SourceTle::CelesTrak => "CelesTrak",
+            SourceTle::Ivanstanojevic => "tle.ivanstanojevic.me",
+        }
+    }
+
+    fn adresse(self, norad: u32) -> String {
+        match self {
+            SourceTle::WhereTheIss => format!("https://api.wheretheiss.at/v1/satellites/{norad}/tles?format=text"),
+            SourceTle::CelesTrak => format!("https://celestrak.org/NORAD/elements/gp.php?CATNR={norad}&FORMAT=tle"),
+            SourceTle::Ivanstanojevic => format!("https://tle.ivanstanojevic.me/api/tle/{norad}"),
+        }
+    }
+
+    /// Ramène la réponse au texte habituel de trois lignes.
+    fn texte(self, reponse: String) -> Option<String> {
+        if self != SourceTle::Ivanstanojevic {
+            return Some(reponse);
+        }
+        #[derive(Deserialize)]
+        struct Json {
+            name: String,
+            line1: String,
+            line2: String,
+        }
+        let j: Json = serde_json::from_str(&reponse).ok()?;
+        Some(format!("{}\n{}\n{}\n", j.name, j.line1, j.line2))
+    }
+}
 const URL_DIRECT: &str = "https://api.wheretheiss.at/v1/satellites/25544";
 const URL_LIEU: &str = "https://ipwho.is/";
 /// Les nouvelles versions sont publiées ici.
@@ -37,11 +74,12 @@ pub struct Direct {
 
 pub enum Message {
     Direct(Direct),
-    Tle { texte: String, source: &'static str },
-    TleEchec(String),
+    /// TLE du satellite n° `rang` de `SATELLITES`.
+    Tle { rang: usize, texte: String, source: &'static str },
+    TleEchec { rang: usize, erreur: String },
     Lieu { lat: f64, lon: f64, ville: String },
     LieuEchec(String),
-    Passage(Option<Passage>),
+    Passage { rang: usize, passage: Option<Passage> },
     /// Nouvelle version installée : elle servira au prochain lancement.
     MajInstallee(String),
     /// Nouvelle version trouvée mais pas installée (pas de droit, ou échec).
@@ -95,37 +133,60 @@ pub struct Reseau {
 }
 
 fn agent() -> ureq::Agent {
+    agent_patient(8)
+}
+
+/// Un site qui ne décroche pas en 4 secondes est abandonné ; une réponse lente est attendue.
+fn agent_patient(secondes: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(8)))
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .timeout_global(Some(Duration::from_secs(secondes)))
         .user_agent(concat!("iss-tracker/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
 
-fn lire_texte(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    agent
-        .get(url)
-        .call()
-        .map_err(|e| e.to_string())?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| e.to_string())
+fn lire_texte(agent: &ureq::Agent, url: &str) -> Result<String, ureq::Error> {
+    agent.get(url).call()?.body_mut().read_to_string()
 }
 
-fn telecharger_tle(agent: &ureq::Agent) -> Result<(String, &'static str), String> {
+/// Essaie les sources une à une. Une source qui ne répond pas est notée dans `muettes`
+/// pour ne pas la réattendre avec les satellites suivants.
+fn telecharger_tle(
+    agent: &ureq::Agent,
+    rang: usize,
+    muettes: &mut Vec<SourceTle>,
+) -> Result<(String, &'static str), String> {
+    let sat = &SATELLITES[rang];
+    let mut sources = vec![SourceTle::CelesTrak, SourceTle::Ivanstanojevic];
+    if sat.norad == 25544 {
+        sources.insert(0, SourceTle::WhereTheIss);
+    }
     let mut erreurs = Vec::new();
-    for (nom, url) in SOURCES_TLE {
-        match lire_texte(agent, url) {
-            Ok(texte) if Tle::lire(&texte).is_some() => return Ok((texte, nom)),
-            Ok(_) => erreurs.push(format!("{nom} : réponse illisible")),
-            Err(e) => erreurs.push(format!("{nom} : {e}")),
+    for source in sources {
+        let nom = source.nom();
+        if muettes.contains(&source) {
+            erreurs.push(format!("{nom} : ne répond pas"));
+            continue;
+        }
+        match lire_texte(agent, &source.adresse(sat.norad)) {
+            Ok(reponse) => match source.texte(reponse) {
+                Some(texte) if Tle::lire(&texte, sat.norad, sat.nom).is_some() => return Ok((texte, nom)),
+                _ => erreurs.push(format!("{nom} : réponse illisible")),
+            },
+            Err(e) => {
+                if matches!(e, ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed) {
+                    muettes.push(source);
+                }
+                erreurs.push(format!("{nom} : {e}"));
+            }
         }
     }
     Err(erreurs.join(" ; "))
 }
 
 impl Reseau {
-    /// Démarre les fils. Le premier téléchargement des TLE part tout de suite.
+    /// Démarre les fils. Le premier téléchargement des TLE (tous les satellites) part tout de suite.
     pub fn demarrer(ctx: eframe::egui::Context) -> Reseau {
         let (envoi, reception) = mpsc::channel();
         let (demande_tle, attente_tle) = mpsc::channel::<()>();
@@ -133,16 +194,19 @@ impl Reseau {
         let sortie = envoi.clone();
         let c = ctx.clone();
         thread::spawn(move || {
-            let agent = agent();
+            let agent = agent_patient(20);
             loop {
-                let message = match telecharger_tle(&agent) {
-                    Ok((texte, source)) => Message::Tle { texte, source },
-                    Err(e) => Message::TleEchec(e),
-                };
-                if sortie.send(message).is_err() {
-                    return;
+                let mut muettes = Vec::new();
+                for rang in 0..SATELLITES.len() {
+                    let message = match telecharger_tle(&agent, rang, &mut muettes) {
+                        Ok((texte, source)) => Message::Tle { rang, texte, source },
+                        Err(erreur) => Message::TleEchec { rang, erreur },
+                    };
+                    if sortie.send(message).is_err() {
+                        return;
+                    }
+                    c.request_repaint();
                 }
-                c.request_repaint();
                 match attente_tle.recv_timeout(PERIODE_TLE) {
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     _ => {}
@@ -185,7 +249,7 @@ impl Reseau {
         let sortie = self.envoi.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
-            let lu = lire_texte(&agent(), URL_LIEU).and_then(|t| {
+            let lu = lire_texte(&agent(), URL_LIEU).map_err(|e| e.to_string()).and_then(|t| {
                 serde_json::from_str::<Reponse>(&t).map_err(|e| e.to_string())
             });
             let message = match lu {
@@ -233,12 +297,13 @@ impl Reseau {
     }
 
     /// Cherche le prochain passage en tâche de fond.
-    pub fn chercher_passage(&self, tle: String, lat: f64, lon: f64) {
+    pub fn chercher_passage(&self, rang: usize, tle: String, lat: f64, lon: f64) {
         let sortie = self.envoi.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
-            let passage = Tle::lire(&tle).and_then(|t| t.prochain_passage(lat, lon, Utc::now()));
-            let _ = sortie.send(Message::Passage(passage));
+            let sat = &SATELLITES[rang];
+            let passage = Tle::lire(&tle, sat.norad, sat.nom).and_then(|t| t.prochain_passage(lat, lon, Utc::now()));
+            let _ = sortie.send(Message::Passage { rang, passage });
             ctx.request_repaint();
         });
     }
