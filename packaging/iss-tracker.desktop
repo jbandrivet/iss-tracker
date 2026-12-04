@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Suivi de l'ISS
+GenericName=Suivi de la Station spatiale internationale
+Comment=Position en direct de l'ISS sur un globe 3D et prochains passages
+Exec=iss-tracker
+Icon=iss-tracker
+Terminal=false
+Categories=Education;Science;Astronomy;
+Keywords=ISS;espace;station;satellite;astronomie;
+StartupWMClass=iss-tracker

@@ -1,0 +1,27 @@
+[package]
+name = "iss-tracker"
+version = "1.1.0"
+edition = "2024"
+authors = ["Jean-Baptiste Andrivet"]
+description = "Suivi en direct de la Station spatiale internationale sur un globe 3D, au look Ubuntu d'autrefois"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "wayland"] }
+sgp4 = "2.4"
+glam = "0.30"
+bytemuck = "1"
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "3.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[features]
+# Clics scriptés pour les vérifications ; jamais dans le paquet.
+essai = []
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
