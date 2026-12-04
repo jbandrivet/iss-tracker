@@ -1,6 +1,6 @@
 [package]
 name = "iss-tracker"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 authors = ["Jean-Baptiste Andrivet"]
 description = "Suivi en direct de la Station spatiale internationale sur un globe 3D, au look Ubuntu d'autrefois"

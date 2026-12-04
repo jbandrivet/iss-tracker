@@ -150,13 +150,8 @@ fn lire_texte(agent: &ureq::Agent, url: &str) -> Result<String, ureq::Error> {
     agent.get(url).call()?.body_mut().read_to_string()
 }
 
-/// Essaie les sources une à une. Une source qui ne répond pas est notée dans `muettes`
-/// pour ne pas la réattendre avec les satellites suivants.
-fn telecharger_tle(
-    agent: &ureq::Agent,
-    rang: usize,
-    muettes: &mut Vec<SourceTle>,
-) -> Result<(String, &'static str), String> {
+/// Essaie les sources une à une.
+fn telecharger_tle(agent: &ureq::Agent, rang: usize) -> Result<(String, &'static str), String> {
     let sat = &SATELLITES[rang];
     let mut sources = vec![SourceTle::CelesTrak, SourceTle::Ivanstanojevic];
     if sat.norad == 25544 {
@@ -165,21 +160,12 @@ fn telecharger_tle(
     let mut erreurs = Vec::new();
     for source in sources {
         let nom = source.nom();
-        if muettes.contains(&source) {
-            erreurs.push(format!("{nom} : ne répond pas"));
-            continue;
-        }
         match lire_texte(agent, &source.adresse(sat.norad)) {
             Ok(reponse) => match source.texte(reponse) {
                 Some(texte) if Tle::lire(&texte, sat.norad, sat.nom).is_some() => return Ok((texte, nom)),
                 _ => erreurs.push(format!("{nom} : réponse illisible")),
             },
-            Err(e) => {
-                if matches!(e, ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed) {
-                    muettes.push(source);
-                }
-                erreurs.push(format!("{nom} : {e}"));
-            }
+            Err(e) => erreurs.push(format!("{nom} : {e}")),
         }
     }
     Err(erreurs.join(" ; "))
@@ -196,16 +182,26 @@ impl Reseau {
         thread::spawn(move || {
             let agent = agent_patient(20);
             loop {
-                let mut muettes = Vec::new();
-                for rang in 0..SATELLITES.len() {
-                    let message = match telecharger_tle(&agent, rang, &mut muettes) {
-                        Ok((texte, source)) => Message::Tle { rang, texte, source },
-                        Err(erreur) => Message::TleEchec { rang, erreur },
-                    };
-                    if sortie.send(message).is_err() {
-                        return;
-                    }
-                    c.request_repaint();
+                // Les satellites en même temps : un site lent pour l'un ne retarde pas les autres.
+                let fini = thread::scope(|groupe| {
+                    let fils: Vec<_> = (0..SATELLITES.len())
+                        .map(|rang| {
+                            let (agent, sortie, c) = (&agent, sortie.clone(), c.clone());
+                            groupe.spawn(move || {
+                                let message = match telecharger_tle(agent, rang) {
+                                    Ok((texte, source)) => Message::Tle { rang, texte, source },
+                                    Err(erreur) => Message::TleEchec { rang, erreur },
+                                };
+                                let coupe = sortie.send(message).is_err();
+                                c.request_repaint();
+                                coupe
+                            })
+                        })
+                        .collect();
+                    fils.into_iter().any(|f| f.join().unwrap_or(true))
+                });
+                if fini {
+                    return;
                 }
                 match attente_tle.recv_timeout(PERIODE_TLE) {
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,

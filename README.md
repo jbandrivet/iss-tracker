@@ -9,7 +9,7 @@ Ubuntu « Human » de 2008.
 Télécharger le fichier `.deb` de la dernière version sur
 https://github.com/jbandrivet/iss-tracker/releases/latest, puis :
 
-    sudo apt install ./iss-tracker_1.2.0_amd64.deb
+    sudo apt install ./iss-tracker_1.2.1_amd64.deb
 
 L'appli se trouve ensuite dans le menu, sous « Suivi de l'ISS ».
 
@@ -45,7 +45,7 @@ Réglages : `~/.config/iss-tracker/`. Copie des TLE : `~/.cache/iss-tracker/` (u
 ## Reconstruire le paquet et publier
 
     ./packaging/make-deb.sh
-    gh release create v1.1.0 iss-tracker_1.2.0_amd64.deb
+    gh release create v1.1.0 iss-tracker_1.2.1_amd64.deb
 
 Le numéro de version se change dans `Cargo.toml`. Le nom du fichier doit rester
 `iss-tracker_<version>_amd64.deb` et le tag `v<version>`, sinon la mise à jour
