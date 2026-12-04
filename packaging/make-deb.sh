@@ -71,4 +71,8 @@ Description: Suivi en direct de la Station spatiale internationale
 CONTROL
 
 dpkg-deb --root-owner-group -b "$ROOT" "$DEB"
+# Même paquet sous un nom fixe : le site GotoAndrivet le prend à
+# releases/latest/download/iss-tracker_amd64.deb (la mise à jour de l'appli, elle,
+# cherche le nom avec la version).
+cp "$DEB" iss-tracker_amd64.deb
 echo "$DEB (glibc >= $GLIBC)"
