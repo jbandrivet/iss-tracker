@@ -45,11 +45,12 @@ Réglages : `~/.config/iss-tracker/`. Copie des TLE : `~/.cache/iss-tracker/` (u
 ## Reconstruire le paquet et publier
 
     ./packaging/make-deb.sh
-    gh release create v1.1.0 iss-tracker_1.2.1_amd64.deb
+    gh release create v1.2.1 iss-tracker_1.2.1_amd64.deb iss-tracker_amd64.deb
 
 Le numéro de version se change dans `Cargo.toml`. Le nom du fichier doit rester
 `iss-tracker_<version>_amd64.deb` et le tag `v<version>`, sinon la mise à jour
-automatique ne le trouve pas.
+automatique ne le trouve pas. `iss-tracker_amd64.deb` est le même paquet sous un nom fixe,
+pour la page de téléchargement du site GotoAndrivet.
 
 La compilation se fait dans un conteneur Ubuntu 22.04 pour que le paquet marche aussi
 sur les anciens systèmes (Docker requis).
